@@ -1,0 +1,8 @@
+{
+  "name": "ball-vr",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "Physics-based multiplayer WebXR playground",
+  "scripts": { "start": "node server.js", "test": "node test/logic.test.mjs" },
+  "engines": { "node": ">=18" }
+}
