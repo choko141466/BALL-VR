@@ -1,4 +1,6 @@
 // Room rules. Runs on the server for online play and in the browser for single-player.
+import { cleanLook } from './cosmetics.js';
+
 export const MODES = ['casual', 'infection', 'parkour', 'sandbox', 'timetrial'];
 export const MODE_NAMES = { casual:'Casual', infection:'Infection', parkour:'Parkour', sandbox:'Sandbox', timetrial:'Time Trial' };
 export const MAX_SPAWNED = 60;
@@ -30,14 +32,14 @@ export class Room {
     return { t: 'room', code: this.code, isPrivate: this.isPrivate, mode: this.mode, host: this.hostId,
       settings: this.settings, world: this.world, round: this.round, board: this.board,
       you: id, modsAllowed: this.modsAllowed(id),
-      players: [...this.players.values()].map(p => ({ id: p.id, name: p.name, infected: p.infected, state: p.state })) };
+      players: [...this.players.values()].map(p => ({ id: p.id, name: p.name, infected: p.infected, state: p.state, look: p.look })) };
   }
   sync() { for (const id of this.players.keys()) this.send(id, this.info(id)); }
 
   join(id, name) {
     if (this.players.size >= this.settings.maxPlayers) return 'Room is full';
     if (this.settings.locked) return 'Room is locked';
-    const p = { id, name: cleanName(name), infected: false, state: null };
+    const p = { id, name: cleanName(name), infected: false, state: null, look: {} };
     this.broadcast({ t: 'joined', id, name: p.name });
     this.players.set(id, p);
     if (!this.hostId) this.hostId = id;
@@ -71,6 +73,7 @@ export class Room {
     if (!p || !m || typeof m !== 'object') return;
     switch (m.t) {
       case 'state': if (m.s) p.state = this.sanitizeState(id, m.s); break;
+      case 'look': p.look = cleanLook(m.look); this.broadcast({ t: 'look', id, look: p.look }, id); break;
       case 'name': p.name = cleanName(m.name); this.sync(); break;
       case 'world': this.worldAction(id, m); break;
       case 'crumble': if (this.world.crumble && Number.isInteger(m.box)) this.broadcast({ t: 'crumbled', box: m.box }); break;
@@ -137,7 +140,7 @@ export class Room {
     const dist = h => Math.hypot(h[0]-b.state.h[0], h[1]-b.state.h[1], h[2]-b.state.h[2]);
     if (Math.min(dist(a.state.l), dist(a.state.r)) > 1.0) return;   // server-side reach check (with lag slack)
     b.infected = true;
-    this.broadcast({ t: 'tagged', id: b.id, name: b.name, by: a.name });
+    this.broadcast({ t: 'tagged', id: b.id, name: b.name, by: a.name, byId: a.id });
     this.checkRound();
     this.sync();
   }

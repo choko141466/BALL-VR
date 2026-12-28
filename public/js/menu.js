@@ -62,7 +62,7 @@ export function buildTabs(app) {
     const room = (action) => app.join(action);
     const setRoom = settings => app.send({ t: 'settings', settings });
     const players = app.playerList().map(p => ({ id: 'player:' + p.id, label: `${p.name}${p.id === r.host ? ' ★' : ''}${p.infected ? ' (infected)' : ''}${p.me ? ' (you)' : ''}`,
-      buttons: p.me ? [] : [{ text: 'Go to', disabled: !app.modsAllowed(), fn: () => app.teleportToPlayer(p.id) }] }));
+      buttons: p.me ? [] : [{ text: 'Inspect', fn: () => app.inspect(p.id) }, { text: 'Go to', disabled: !app.modsAllowed(), fn: () => app.teleportToPlayer(p.id) }] }));
     return [{ header: 'ROOMS' },
       { text: r.offline ? (app.connected ? 'Single-player. Server is connected.' : 'Single-player. No server connection.') : `${r.isPrivate ? 'Private' : 'Public'} room code: ${r.code}` },
       { label: 'Public room', buttons: [{ text: 'Join', fn: () => room({ kind: 'public' }) }] },
@@ -103,6 +103,7 @@ export function buildTabs(app) {
     stepper('Arm reach', 'reach', 0.05, 1, 1.8),
     stepper('Jump strength', 'push', 0.05, 0.8, 1.2),
     { header: 'HANDS' },
+    choice('Cosmetic effects', [['full','Full'],['reduced','Reduced'],['off','Off']], () => s.effects, v => set('effects', v)),
     toggle('Haptic feedback', s, 'haptics'), toggle('Hand shadows', s, 'handShadow'),
     { label: 'Both hands', swatches: { colors: COLORS, get: () => s.leftColor, set: v => { s.rightColor = v; set('leftColor', v); } } },
     { header: 'COMFORT' },
@@ -121,5 +122,6 @@ export function buildTabs(app) {
   ];
 
   return [{ name: 'Movement', rows: movement }, { name: 'Player', rows: player }, { name: 'World', rows: world },
-    { name: 'Online', rows: online }, { name: 'Modes', rows: modes }, { name: 'Camera', rows: () => cameraRows(app) }, { name: 'Settings', rows: settings }];
+    { name: 'Online', rows: online }, { name: 'Modes', rows: modes }, { name: 'Camera', rows: () => cameraRows(app) },
+    { name: 'Cosmetics', rows: () => [], open: () => app.openWardrobe() }, { name: 'Settings', rows: settings }];
 }

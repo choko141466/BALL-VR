@@ -3,6 +3,8 @@ import { Locomotion, sweep } from '../public/js/physics.js';
 import { buildMap } from '../public/js/map.js';
 import { Room } from '../public/js/room.js';
 import { createServer } from '../server.js';
+import { Wardrobe, ITEMS, SETS, BY_ID, RARITIES, SLOTS, available, daily, priceOf, cleanLook } from '../public/js/cosmetics.js';
+import { SHAPES, headParts, Effects } from '../public/js/avatar.js';
 
 const map = buildMap(), dt = 1/72;
 let passed = 0;
@@ -115,5 +117,40 @@ await test('server: codes, join/leave notices, position sync, public matchmaking
   assert.equal((await fetch(url.replace('ws', 'http') + '/')).status, 200);
   assert.notEqual((await fetch(url.replace('ws', 'http') + '/..%2fserver.js')).status, 200);
   a.ws.close(); c.ws.close(); server.close(); server.closeAllConnections();
+});
+const store = () => { const d = {}; return { getItem: k => d[k] ?? null, setItem: (k, v) => { d[k] = v; } }; };
+await test('cosmetics: every requested item exists and has a working shape or effect', () => {
+  for (const id of ['cap','crown','tophat','beanie','party','viking','cat','headphones','cowboy','wizard']) assert.ok(BY_ID.has(id), id);
+  assert.equal(new Set(ITEMS.map(i => i.id)).size, ITEMS.length);
+  assert.deepEqual([...new Set(ITEMS.map(i => i.rarity))].sort(), RARITIES.map(r => r.id).sort());
+  for (const i of ITEMS) {
+    if (['hat','glasses','mask','mustache','sticker','mouth','accessory'].includes(i.slot)) assert.ok(SHAPES[i.id], 'no shape: ' + i.id);
+    for (const part of headParts({ [i.slot]: i.id }, 1.3)) assert.ok([...part[1], ...part[2]].every(Number.isFinite), i.id);
+  }
+});
+await test('cosmetics: buying, equipping, season limits and saving', () => {
+  const st = store(), w = new Wardrobe(st), july = new Date(2026, 6, 1), dec = new Date(2026, 11, 28);
+  assert.match(w.buy('crown', dec), /more coins/); w.earn(20000);
+  const c = w.coins; assert.equal(w.buy('crown', dec), null); assert.equal(w.coins, c - priceOf(BY_ID.get('crown'), dec));
+  assert.equal(w.buy('crown', dec), 'Already owned');
+  assert.ok(w.buy('santa', july)); assert.equal(w.buy('santa', dec), null);
+  assert.ok(!available(BY_ID.get('ny2027'), new Date(2027, 0, 11))); assert.ok(available(BY_ID.get('ny2027'), dec));
+  w.toggleEquip('crown'); w.toggleEquip('santa'); assert.deepEqual(w.equipped, { hat: 'santa' });
+  w.toggleFavorite('crown'); w.savePreset(0, { headColor: '#ffffff' }); w.unequipAll();
+  const again = new Wardrobe(st);
+  assert.deepEqual([again.coins, again.favorites], [w.coins, ['crown']]); assert.equal(again.loadPreset(0).headColor, '#ffffff'); assert.equal(again.equipped.hat, 'santa');
+  assert.equal(again.inventory({ search: 'winter' }).length, 1); assert.equal(again.inventory({ rarity: 'legendary' })[0].id, 'crown');
+  assert.equal(again.dailyBonus(dec), 50); assert.equal(again.dailyBonus(dec), 0);
+  assert.equal(daily(dec).length, 6); assert.deepEqual(daily(dec), daily(dec));
+  for (const set of SETS) assert.equal(again.buySet(set, dec), null, set.id);
+  assert.equal(new Wardrobe({ getItem: () => '{bad', setItem() {} }).coins, 150);
+});
+await test('cosmetics: server only relays real items, and effects stay capped', () => {
+  assert.deepEqual(cleanLook({ hat: 'crown', glasses: 'crown', x: 1, mouth: '<b>' }), { hat: 'crown' });
+  const { room, out } = mk({}); room.join(1, 'a'); room.join(2, 'b');
+  room.handle(1, { t: 'look', look: { hat: 'wizard', eyes: 'nope' } });
+  assert.deepEqual(out.find(([to, m]) => to === 2 && m.t === 'look')[1].look, { hat: 'wizard' });
+  const fx = new Effects(50); for (let i = 0; i < 100; i++) fx.burst('land_shock', [0,0,0]); assert.equal(fx.particles.length, 50);
+  for (let i = 0; i < 90; i++) fx.step(1/72); assert.equal(fx.particles.length, 0);
 });
 console.log(passed, 'passed'); 

@@ -49,6 +49,15 @@ Open the menu and choose **Camera**.
 - Microphone is off until you turn it on, and the browser asks for permission first.
 - One clip is limited to 5 minutes. Video is MP4 where the browser supports it, otherwise WebM.
 
+## Cosmetics
+Menu, then **Cosmetics**. Shop, inventory, outfit presets and other players' looks.
+- Coins: 10 for every 30 seconds of moving, 5 per checkpoint, 50 for finishing the course,
+  15 per infection tag, and a 50 daily bonus. No real money.
+- Press Buy twice to confirm. Drag the preview or use the arrows to turn it.
+- Coins and items are saved in that browser only, so a different device starts fresh.
+  They are not checked by the server.
+- Settings has **Cosmetic effects**: Full, Reduced or Off.
+
 ## Mod rules
 - Single-player and private rooms: mods allowed. In private rooms only the host,
   unless the host turns on "Guests can use mods".

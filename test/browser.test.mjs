@@ -265,6 +265,118 @@ await check('spectate: follow and switch players; no free camera in public rooms
   await c.waitForFunction(() => window.ballvr.cam.mode === 'first' && window.ballvr.remotes.size === 0);
 });
 
+// ---- cosmetics ----
+const w = await open(); await w.click('#preview'); await sleep(300);
+const look = () => ev(w, () => window.ballvr.wardrobe.equipped);
+const coins = () => ev(w, () => window.ballvr.wardrobe.coins);
+const W = () => ev(w, () => { const v = window.ballvr.wardrobeView; return { tab: v.tab, sel: v.selected?.id, n: v.list().length }; });
+await check('shop: open, sections, filters, preview before buying', async () => {
+  await w.click('#styleBtn'); await sleep(300);
+  for (const sec of ['daily','all','sets','featured']) { await press(w, null, 'sec:' + sec); assert.ok((await W()).n > 0, sec); }
+  await press(w, null, 'sec:all');
+  for (const c of ['Head','Face','Effects','Special','all']) await press(w, null, 'cat:' + c);
+  for (let i = 0; i < 7; i++) await press(w, null, 'rarity');
+  await press(w, null, 'card:cap');
+  assert.equal(await ev(w, () => window.ballvr.wardrobeView.subject().look.hat), 'cap'); assert.deepEqual(await look(), {});
+  await press(w, null, 'pg:next'); await press(w, null, 'pg:prev');
+});
+await check('shop: two-press buy, not enough coins, equip and unequip, combo', async () => {
+  await press(w, null, 'card:cap'); const before = await coins();
+  await press(w, null, 'buy'); assert.equal(await coins(), before, 'bought on first press');
+  await press(w, null, 'buy'); assert.ok(await coins() < before);
+  await press(w, null, 'equip'); assert.equal((await look()).hat, 'cap');
+  await press(w, null, 'equip'); assert.equal((await look()).hat, undefined);
+  await ev(w, () => { window.ballvr.wardrobe.coins = 0; }); await press(w, null, 'card:beanie'); await press(w, null, 'buy'); await press(w, null, 'buy');
+  assert.equal(await ev(w, () => window.ballvr.wardrobe.owns('beanie')), false);
+  await ev(w, () => window.ballvr.wardrobe.earn(60000));
+  await press(w, null, 'sec:sets'); await press(w, null, 'card:gentleman'); await press(w, null, 'buy'); await press(w, null, 'buy');
+  assert.equal((await look()).hat, 'tophat'); assert.equal((await look()).glasses, 'monocle');
+});
+await check('every single item can be bought, worn and drawn', async () => {
+  const bad = await ev(w, async () => {
+    const { ITEMS, available } = await import('/js/cosmetics.js'), a = window.ballvr, out = [];
+    a.cam.set('third', a);
+    for (const i of ITEMS) {
+      if (!a.wardrobe.owns(i.id) && available(i)) a.wardrobe.buy(i.id);
+      if (!a.wardrobe.owns(i.id)) { if (available(i)) out.push(i.id); continue; }
+      if (!a.wardrobe.isEquipped(i.id)) a.wardrobe.toggleEquip(i.id);
+      await new Promise(r => setTimeout(r, 30));
+      a.wardrobeView.preview.icon(i);
+    }
+    a.cam.set('first', a);
+    return out;
+  });
+  assert.deepEqual(bad, []);
+});
+await check('inventory: owned, equipped, recent, favourites, search', async () => {
+  await ev(w, () => window.ballvr.openWardrobe('shop')); await press(w, null, 'tab2:inventory');
+  await press(w, null, 'card:cap'); await press(w, null, 'fave');
+  await press(w, null, 'inv:favorites'); assert.equal((await W()).n, 1);
+  await press(w, null, 'inv:equipped'); assert.ok((await W()).n >= 8);
+  await press(w, null, 'inv:recent'); assert.equal((await W()).n, 9);
+  await press(w, null, 'inv:all'); assert.ok((await W()).n > 50);
+  await press(w, null, 'search'); for (const k of ['H','A','T']) await press(w, null, 'key:' + k); await press(w, null, 'key:ok');
+  const n = (await W()).n; assert.ok(n > 3 && n < 30, 'search ' + n);
+  await press(w, null, 'search:clear'); assert.ok((await W()).n > 50);
+});
+await check('customise: colours, presets, randomise, rotate preview, menu tab', async () => {
+  await press(w, null, 'tab2:customize');
+  await press(w, null, 'col:headColor:3'); await press(w, null, 'col:leftColor:4'); await press(w, null, 'col:rightColor:5');
+  assert.equal(await ev(w, () => window.ballvr.settings.headColor), '#4ade80');
+  const saved = await look();
+  await press(w, null, 'preset:1'); await press(w, null, 'preset:save');
+  await press(w, null, 'unequip'); assert.deepEqual(await look(), {});
+  await press(w, null, 'col:headColor:0'); await press(w, null, 'preset:load');
+  assert.deepEqual(await look(), saved); assert.equal(await ev(w, () => window.ballvr.settings.headColor), '#4ade80');
+  await press(w, null, 'random'); assert.notDeepEqual(await look(), saved);
+  await press(w, null, 'rot:left'); const y0 = await ev(w, () => window.ballvr.wardrobeView.yaw);
+  await press(w, null, 'rot:right'); assert.ok(await ev(w, y => window.ballvr.wardrobeView.yaw > y, y0));
+  await press(w, null, 'rot:spin'); assert.ok(await ev(w, () => window.ballvr.wardrobeView.spin)); await press(w, null, 'rot:spin');
+  const y1 = await ev(w, () => window.ballvr.wardrobeView.yaw);
+  const box = await w.locator('#panel').boundingBox(), px = x => box.x + x*box.width/1024, py = y => box.y + y*box.height/720;
+  await w.mouse.move(px(120), py(250)); await w.mouse.down(); await w.mouse.move(px(260), py(250), { steps: 5 }); await w.mouse.up();
+  assert.ok(await ev(w, y => window.ballvr.wardrobeView.yaw > y + 0.5, y1), 'drag did not rotate');
+  await press(w, null, 'ward:close'); await press(w, 'Cosmetics', 'tab:Cosmetics').catch(() => {});
+});
+await check('coins are earned by moving, and everything survives a reload', async () => {
+  await ev(w, () => { window.ballvr.toggleMenu(false); window.ballvr.loco.reset([0, 0.1, 6]); window.ballvr.activity = 29.8; });
+  const c0 = await coins(); await w.keyboard.down('KeyW'); await sleep(900); await w.keyboard.up('KeyW');
+  assert.equal(await coins(), c0 + 10);
+  const before = [await coins(), await look()];
+  await w.reload(); await w.waitForFunction(() => window.ballvr?.connected);
+  assert.deepEqual([await coins(), await look()], before);
+});
+await check('multiplayer: cosmetics sync, change live, and can be inspected', async () => {
+  const x = await open(); await x.click('#preview'); await w.click('#preview');
+  await ev(w, () => { const a = window.ballvr; a.wardrobe.equipped = { hat: 'wizard', glasses: 'shades', mustache: 'stache', trail: 'trail_rainbow', aura: 'glow', handTrail: 'hands_fire', accessory: 'wings' }; a.wardrobe.save(); });
+  await ev(w, () => window.ballvr.join({ kind: 'create' })); await w.waitForFunction(() => !window.ballvr.room.offline);
+  const code = await ev(w, () => window.ballvr.room.code);
+  await ev(x, c => window.ballvr.join({ kind: 'code', code: c }), code);
+  await x.waitForFunction(() => [...window.ballvr.remotes.values()][0]?.look.hat === 'wizard');
+  await ev(w, () => { window.ballvr.wardrobe.toggleEquip('crown'); window.ballvr.lookChanged(); });
+  await x.waitForFunction(() => [...window.ballvr.remotes.values()][0]?.look.hat === 'crown');
+  await ev(w, () => window.ballvr.loco.reset([0, 0.1, -1.5])); await ev(x, () => window.ballvr.loco.reset([0, 0.1, 0])); await ev(w, () => window.ballvr.yaw = Math.PI);
+  await sleep(1200); await ev(x, () => window.ballvr.toggleMenu(false)); await x.screenshot({ path: '/tmp/other.png' });
+  await press(x, 'Online', 'player:' + await ev(x, () => [...window.ballvr.remotes.keys()][0]) + ':Inspect').catch(async () => ev(x, () => window.ballvr.inspect([...window.ballvr.remotes.keys()][0])));
+  await sleep(300); assert.equal(await ev(x, () => window.ballvr.wardrobeView.subject().look.hat), 'crown');
+  await ev(x, () => window.ballvr.panel.draw(true)); await x.screenshot({ path: '/tmp/inspect.png' });
+  await x.context().close();
+});
+await check('shop screenshot', async () => {
+  await ev(w, () => { window.ballvr.openWardrobe('shop'); window.ballvr.wardrobeView.section = 'all'; });
+  await press(w, null, 'card:viking'); await sleep(300); await w.screenshot({ path: '/tmp/shop.png' });
+});
+// item sheet for visual checking
+const sheet = await ev(w, async () => {
+  const { ITEMS } = await import('/js/cosmetics.js'), v = window.ballvr.wardrobeView, c = document.createElement('canvas');
+  const items = ITEMS.filter(i => i.cat !== 'Effects'); c.width = 8*170; c.height = Math.ceil(items.length/8)*190;
+  const g = c.getContext('2d'); g.fillStyle = '#000'; g.fillRect(0,0,c.width,c.height);
+  items.forEach((it, n) => { v.preview.render({ look: { [it.slot]: it.id }, headColor: '#8a5cf0', leftColor: '#3d8bff', rightColor: '#3d8bff', headScale: 1, handScale: 1 }, 0.5, 1.2, { close: true, effects: false });
+    g.drawImage(v.preview.canvas, (n%8)*170, Math.floor(n/8)*190, 170, 180); g.fillStyle = '#fff'; g.font = '14px sans-serif'; g.fillText(it.id, (n%8)*170+6, Math.floor(n/8)*190+186); });
+  return c.toDataURL();
+});
+(await import('node:fs')).writeFileSync('/tmp/sheet.png', Buffer.from(sheet.split(',')[1], 'base64'));
+
 // ---- fake WebXR headset, to exercise the real VR code path ----
 const fakeXR = () => {
   const fake = window.fake = { head: [0, 1.6, 0], hands: [[-0.25, 1.0, -0.3], [0.25, 1.0, -0.3]], btn: [[],[]], ax: [[0,0,0,0],[0,0,0,0]], q: [0,0,0,1], frames: 0 };

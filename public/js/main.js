@@ -9,6 +9,9 @@ import * as M from './math.js';
 import { Gallery, Capture, fmtTime } from './media.js';
 import { CameraRig, clearPath } from './camera.js';
 import { GalleryView } from './cameraui.js';
+import { Wardrobe } from './cosmetics.js';
+import { drawPlayer, Effects } from './avatar.js';
+import { WardrobeView } from './wardrobe.js';
 
 const DEFAULTS = {
   name: 'Ball' + Math.floor(100 + Math.random()*900), headColor: '#8a5cf0', leftColor: '#3d8bff', rightColor: '#3d8bff',
@@ -16,7 +19,7 @@ const DEFAULTS = {
   haptics: true, handShadow: true, turn: 'snap', snapAngle: 45, vignette: true, seated: false, notices: true,
   showNames: true, menuButton: 'y', menuDist: 1.1, menuSize: 1, boxSize: 0.6, best: 0,
   camDist: 2.5, camAngle: 0, camPitch: 15, camSmooth: true, camSteady: true,
-  recRes: '720p', recFps: 30, recQuality: 'medium', recMic: false, recGame: true, recIndicator: true,
+  recRes: '720p', recFps: 30, recQuality: 'medium', recMic: false, recGame: true, recIndicator: true, effects: 'full',
 };
 const load = () => { try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('ballvr') || '{}') }; } catch { return { ...DEFAULTS }; } };
 
@@ -35,6 +38,18 @@ const app = {
   loco: new Locomotion(), yaw: 0, pitch: 0, headQuat: [0,0,0,1],
   run: { armed: false, active: false, start: 0, cp: 0, modded: false, checkpoint: [...LANDMARKS.Spawn] },
   menuOpen: false, menuAnim: 0, menuPose: null, toasts: [], xr: null, handPos: [[0,0,0],[0,0,0]],
+
+  // ---- cosmetics ----
+  wardrobe: new Wardrobe((() => { try { return localStorage; } catch { return null; } })()),
+  effects: new Effects(), activity: 0, lastFinishPay: 0,
+  reward(n, why) { this.wardrobe.earn(n); this.toast(`+${n} coins: ${why}`, 2.5); },
+  lookChanged() { if (!this.room.offline) this.send({ t: 'look', look: this.wardrobe.equipped }); },
+  openWardrobe(tab) {
+    if (!this.menuOpen) this.toggleMenu(true);
+    this.panel.tab = this.panel.tabs.findIndex(t => t.name === 'Cosmetics');
+    this.panel.view = this.wardrobeView; this.wardrobeView.open(tab);
+  },
+  inspect(id) { this.openWardrobe('players'); this.wardrobeView.watching = id; },
 
   // ---- camera ----
   cam: new CameraRig(), gallery: new Gallery(), shotRequest: false, flash: 0, preview: null,
@@ -144,10 +159,11 @@ const app = {
           for (const id of this.remotes.keys()) if (!ids.has(id)) this.remotes.delete(id);
           for (const p of m.players) if (p.id !== m.you) {
             const r = this.remotes.get(p.id) || { buf: p.state ? [{ at: performance.now(), s: p.state }] : [] };
-            Object.assign(r, { name: p.name, infected: p.infected }); this.remotes.set(p.id, r);
+            Object.assign(r, { name: p.name, infected: p.infected, look: p.look || {} }); this.remotes.set(p.id, r);
           }
         }
         if (changedRoom) {
+          this.effects.clear(); this.lookChanged();
           this.crumbling.clear(); this.run.best = 0;
           this.toast(`${m.isPrivate ? 'Private' : 'Public'} ${MODE_NAMES[m.mode]} room ${m.code}`, 6);
         }
@@ -168,9 +184,10 @@ const app = {
         }
         break;
       }
+      case 'look': { const r = this.remotes.get(m.id); if (r) r.look = m.look; break; }
       case 'joined': if (this.settings.notices) this.toast(`${m.name} joined`); sound.play('join'); break;
       case 'left': this.remotes.delete(m.id); if (this.settings.notices) this.toast(`${m.name} left`); sound.play('leave'); break;
-      case 'tagged': this.toast(m.id === this.room.you ? `${m.by} got you! You are infected.` : `${m.by} infected ${m.name}`); sound.play('tag'); break;
+      case 'tagged': if (m.byId === this.room.you) this.reward(15, 'tag'); this.toast(m.id === this.room.you ? `${m.by} got you! You are infected.` : `${m.by} infected ${m.name}`); sound.play('tag'); break;
       case 'crumbled': if (!this.crumbling.has(m.box) && MAP[m.box]?.float) this.crumbling.set(m.box, performance.now()); break;
       case 'notice': this.toast(m.text); break;
       case 'error': this.toast(m.text); break;
@@ -219,6 +236,8 @@ app.panel = new Panel(buildTabs(app), {
 sound.volume = app.settings.volume;
 app.capture = new Capture(canvas, sound, app.gallery, text => app.toast(text));
 app.galleryView = new GalleryView(app);
+app.wardrobeView = new WardrobeView(app);
+{ const bonus = app.wardrobe.dailyBonus(); if (bonus) app.toast(`Daily bonus: +${bonus} coins`); }
 app.goOffline();
 app.applyQuality();
 
@@ -245,6 +264,10 @@ function simulate(dt, input, flyDir) {
   if (ev.landed) sound.play('land', ev.landed / 8);
   if (ev.bounced) sound.play('bounce');
 
+  // coins for actively playing
+  const moving = !mods.freeze && !mods.fly && app.cam.mode !== 'spectate' && app.cam.mode !== 'free' && Math.hypot(app.loco.lastDisplacement?.[0] ?? 0, app.loco.lastDisplacement?.[2] ?? 0) / dt > 0.5;
+  if (moving && (app.activity += dt) >= 30) { app.activity = 0; app.reward(10, 'playing'); }
+
   if (app.world().crumble) for (const b of ev.contacts) if (b.float && !app.crumbling.has(b.id)) app.send({ t: 'crumble', box: b.id });
 
   if (mode === 'parkour' || mode === 'timetrial') {
@@ -254,12 +277,14 @@ function simulate(dt, input, flyDir) {
       if (b.t === 'start') Object.assign(run, { armed: true, active: false, cp: 0, checkpoint: [...START] });
       else if (b.t === 'check' && b.cp === run.cp + 1 && run.active) {
         run.cp = b.cp; sound.play('finish'); app.toast(`Checkpoint ${b.cp}/${CHECKPOINT_COUNT}`);
+        if (!run.modded) app.reward(5, 'checkpoint');
         if (mode === 'parkour') run.checkpoint = [b.x, b.y + b.h/2 + 0.05, b.z];
       } else if (b.t === 'finish' && run.active && run.cp === CHECKPOINT_COUNT) {
         const time = (now - run.start) / 1000;
         run.active = false; sound.play('finish');
         if (!run.modded && (!app.settings.best || time < app.settings.best)) { app.settings.best = time; app.saveSettings(); }
         app.send({ t: 'finish', time, modded: run.modded });
+        if (!run.modded && now - app.lastFinishPay > 60000) { app.lastFinishPay = now; app.reward(50, 'course finished'); }
       }
     }
     if (run.armed && Math.hypot(head[0] - START[0], head[2] - START[2]) > 1.7) Object.assign(run, { armed: false, active: true, start: now, modded: dirty });
@@ -300,21 +325,11 @@ function airJump() {
 }
 
 // ---------------------------------------------------------------- drawing
-function drawAvatar(st, infected, self) {
-  if (st.inv) return;
+function avatarState(st, infected, look) {
   const hue = M.hsl((performance.now() / 4000) % 1);
-  const head = infected ? '#ff4d1f' : st.rb ? hue : st.hc;
   const hand = c => infected ? '#ff8a3d' : st.rb ? hue : c;
-  renderer.sphere(st.l, HAND_R*2*st.ms, hand(st.lc));
-  renderer.sphere(st.r, HAND_R*2*st.ms, hand(st.rc));
-  if (self) return;                       // your own head is where the camera is
-  const d = 0.34 * st.hs;
-  renderer.sphere(st.h, d, head);
-  for (const x of [-0.19, 0.19]) {
-    const eye = vec.add(st.h, M.qrot(st.q, [x*d, 0.1*d, -0.43*d]));
-    renderer.sphere(eye, d*0.25, '#ffffff');
-    renderer.sphere(vec.add(eye, M.qrot(st.q, [0, 0, -d*0.1])), d*0.12, '#101018');
-  }
+  return { h: st.h, q: st.q, l: st.l, r: st.r, headColor: infected ? '#ff4d1f' : st.rb ? hue : st.hc,
+    leftColor: hand(st.lc), rightColor: hand(st.rc), headScale: st.hs, handScale: st.ms, look, hidden: st.inv };
 }
 
 function remoteState(p, now) {
@@ -331,26 +346,43 @@ function remoteState(p, now) {
   return { ...c.s, h: lerp(a.s.h, c.s.h), l: lerp(a.s.l, c.s.l), r: lerp(a.s.r, c.s.r), q: q.map(v => v/l) };
 }
 
+function ownState() {
+  const s = app.settings, ok = app.modsAllowed();
+  return avatarState({ h: app.loco.head, q: app.headQuat, l: app.handPos[0], r: app.handPos[1], hc: s.headColor, lc: s.leftColor, rc: s.rightColor,
+    rb: s.rainbow, hs: ok ? s.headSize : 1, ms: ok ? s.handSize : 1, inv: ok && s.invisible }, app.room.infected, app.wardrobe.equipped);
+}
+
+let sceneTime = 0;
 function buildScene(showHead = app.cam.mode !== 'first') {
-  const now = performance.now(), w = app.world(), s = app.settings;
+  const now = performance.now(), t = now / 1000, w = app.world(), s = app.settings;
+  const dt = Math.min(0.05, Math.max(0, t - sceneTime)); sceneTime = t;
   renderer.begin();
   const boxes = app.boxes();
   for (const b of boxes) {
-    const t = app.crumbling.get(b.id);
-    const shake = t === undefined ? 0 : Math.sin(now / 18) * 0.03;
-    renderer.cube(b.x + shake, b.y, b.z, b.w, b.h, b.d, t === undefined ? colorFor(b, w.palette) : '#ffffff');
+    const at = app.crumbling.get(b.id);
+    const shake = at === undefined ? 0 : Math.sin(now / 18) * 0.03;
+    renderer.cube(b.x + shake, b.y, b.z, b.w, b.h, b.d, at === undefined ? colorFor(b, w.palette) : '#ffffff');
   }
   if (s.handShadow) for (const h of app.handPos) {
     const r = sweep(h, [h[0], h[1]-4, h[2]], [0,0,0], boxes);
     if (r.hit) renderer.cube(r.pos[0], r.pos[1]+0.003, r.pos[2], 0.09, 0.004, 0.09, '#0a0814');
   }
-  const own = { h: app.loco.head, q: app.headQuat, l: app.handPos[0], r: app.handPos[1], hc: s.headColor, lc: s.leftColor, rc: s.rightColor,
-    rb: s.rainbow, hs: 1, ms: app.modsAllowed() ? s.handSize : 1, inv: app.modsAllowed() && s.invisible };
-  drawAvatar(own, app.room.infected, !showHead);
-  for (const p of app.remotes.values()) {
+  const detail = s.effects === 'off' ? 0 : s.effects === 'reduced' || s.quality === 'low' ? 0.5 : 1;
+  const view = showHead ? app.cam.pos || app.cam.free : app.loco.head;
+  const visible = [];
+  const player = (key, st, hideHead) => {
+    if (st.hidden) return;
+    drawPlayer(renderer, st, { t, hideHead, handRadius: HAND_R });
+    app.effects.update(key, st, dt, t, view, detail);
+    if (!hideHead && detail) visible.push(st);
+  };
+  player('me', ownState(), !showHead);
+  for (const [id, p] of app.remotes) {
     p.shown = remoteState(p, now);
-    if (p.shown) drawAvatar(p.shown, p.infected, false);
+    if (p.shown) player(id, avatarState(p.shown, p.infected, p.look || {}), false);
   }
+  app.effects.step(dt);
+  if (detail) app.effects.draw(renderer, visible);
   renderer.upload();
 }
 
@@ -384,7 +416,7 @@ let uploaded = -1, panelTex = null, hudPos = null;
 function drawTags(proj, view, head) {
   if (app.settings.showNames) for (const p of app.remotes.values()) {
     if (!p.shown || p.shown.inv) continue;
-    const pos = [p.shown.h[0], p.shown.h[1] + 0.2*p.shown.hs + 0.18, p.shown.h[2]];
+    const pos = [p.shown.h[0], p.shown.h[1] + 0.2*p.shown.hs + (p.look?.hat ? 0.4*p.shown.hs : 0.18), p.shown.h[2]];
     const t = textTexture([p.name], 'n:' + p.name + p.infected, p.infected ? '#ff8a3d' : '#ffffff');
     const yaw = Math.atan2(head[0]-pos[0], head[2]-pos[2]);
     renderer.drawQuad(proj, view, M.model(pos, M.qyaw(yaw), [1.1, 1.1*t.ratio, 1]), t.tex);
@@ -589,7 +621,9 @@ function xrFrame(t, frame) {
     const click = pressed(1, 0);
     if (hit) {
       x.hover = hit; app.panel.pointer(hit.x, hit.y);
-      if (click) { app.panel.click(hit.x, hit.y); app.pulse?.(1, 0.3, 15); }
+      if (click) { app.panel.click(hit.x, hit.y); app.pulse?.(1, 0.3, 15); x.dragX = hit.x; }
+      else if (ctl[1].btn(0) && x.dragX != null) { app.panel.drag(hit.x, hit.y, hit.x - x.dragX); x.dragX = hit.x; }
+      else x.dragX = null;
       const sy = ctl[1].ay;
       if (Math.abs(sy) > 0.2) app.panel.scrollBy(sy * dt * 700);
     } else app.panel.pointer(null);
@@ -700,10 +734,16 @@ canvas.addEventListener('pointermove', e => {
 const panelXY = e => { const r = app.panel.canvas.getBoundingClientRect(); return [(e.clientX - r.left) * W / r.width, (e.clientY - r.top) * H / r.height]; };
 app.panel.canvas.id = 'panel';
 document.body.appendChild(app.panel.canvas);
-app.panel.canvas.addEventListener('pointermove', e => app.panel.pointer(...panelXY(e)));
-app.panel.canvas.addEventListener('pointerdown', e => { sound.unlock(); app.panel.click(...panelXY(e)); });
+let panelDrag = null;
+app.panel.canvas.addEventListener('pointermove', e => {
+  const [x, y] = panelXY(e); app.panel.pointer(x, y);
+  if (panelDrag != null && e.buttons) { app.panel.drag(x, y, x - panelDrag); panelDrag = x; }
+});
+addEventListener('pointerup', () => { panelDrag = null; });
+app.panel.canvas.addEventListener('pointerdown', e => { sound.unlock(); const [x, y] = panelXY(e); panelDrag = x; app.panel.click(x, y); });
 app.panel.canvas.addEventListener('wheel', e => { e.preventDefault(); app.panel.scrollBy(e.deltaY); }, { passive: false });
 $('preview').onclick = () => { sound.unlock(); $('start').style.display = 'none'; };
+$('styleBtn').onclick = () => { sound.unlock(); $('start').style.display = 'none'; app.openWardrobe(); };
 $('camBtn').onclick = () => { sound.unlock(); $('start').style.display = 'none'; app.openCamera(); };
 $('menuBtn').onclick = () => { sound.unlock(); $('start').style.display = 'none'; app.toggleMenu(); };
 

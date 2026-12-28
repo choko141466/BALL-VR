@@ -13,11 +13,12 @@ export class Panel {
     this.view = null; this.anim = new Map(); this.tabY = HEAD; this.maxScroll = 0; this.version = 0; this.last = 0;
   }
 
-  setTab(i) { this.tab = i; this.scroll = 0; this.view = null; }
+  setTab(i) { this.tab = i; this.scroll = 0; this.view = null; this.tabs[i].open?.(); }
   scrollBy(dy) { this.scroll = Math.max(0, Math.min(this.maxScroll, this.scroll + dy)); }
   openKeyboard(title, value, max, done) { this.keyboard = { title, value, max, done }; }
 
   pointer(x, y) { this.hover = x == null ? null : [x, y]; }
+  drag(x, y, dx) { this.view?.drag?.(x, y, dx); }
   click(x, y) {
     for (let i = this.hits.length - 1; i >= 0; i--) {
       const h = this.hits[i];
