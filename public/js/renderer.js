@@ -36,8 +36,8 @@ void main(){ vec4 c = texture(uTex,vUv); o = vec4(c.rgb, c.a*uAlpha); }`;
 const VVS = `#version 300 es
 out vec2 v; void main(){ vec2 p = vec2((gl_VertexID<<1)&2, gl_VertexID&2)*2.0-1.0; v=p; gl_Position=vec4(p,0.0,1.0); }`;
 const VFS = `#version 300 es
-precision mediump float; in vec2 v; uniform float uAmt; out vec4 o;
-void main(){ o = vec4(0.0,0.0,0.0, smoothstep(0.45,1.0,length(v))*uAmt); }`;
+precision mediump float; in vec2 v; uniform float uAmt, uFlash; out vec4 o;
+void main(){ o = uFlash > 0.0 ? vec4(1.0,1.0,1.0,uFlash) : vec4(0.0,0.0,0.0, smoothstep(0.45,1.0,length(v))*uAmt); }`;
 
 function cube() {
   const v = [];
@@ -148,10 +148,10 @@ export class Renderer {
     gl.drawArrays(gl.TRIANGLES, 0, 6); gl.depthMask(true);
   }
 
-  vignette(amount) {
+  vignette(amount, flash = 0) {
     const gl = this.gl;
     gl.useProgram(this.vig.p); gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.uniform1f(this.vig.u.uAmt, amount);
+    gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE); gl.uniform1f(this.vig.u.uAmt, amount); gl.uniform1f(this.vig.u.uFlash, flash);
     gl.bindVertexArray(this.empty); gl.drawArrays(gl.TRIANGLES, 0, 3);
   }
 }

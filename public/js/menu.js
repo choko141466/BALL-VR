@@ -1,5 +1,6 @@
 import { MODES, MODE_NAMES } from './room.js';
 import { PALETTES, LANDMARKS } from './map.js';
+import { cameraRows } from './cameraui.js';
 
 export const COLORS = ['#8a5cf0', '#3d8bff', '#22d3ee', '#4ade80', '#facc15', '#fb923c', '#f472b6', '#f8fafc', '#334155'];
 
@@ -120,5 +121,5 @@ export function buildTabs(app) {
   ];
 
   return [{ name: 'Movement', rows: movement }, { name: 'Player', rows: player }, { name: 'World', rows: world },
-    { name: 'Online', rows: online }, { name: 'Modes', rows: modes }, { name: 'Settings', rows: settings }];
+    { name: 'Online', rows: online }, { name: 'Modes', rows: modes }, { name: 'Camera', rows: () => cameraRows(app) }, { name: 'Settings', rows: settings }];
 }

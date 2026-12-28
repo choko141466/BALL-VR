@@ -40,6 +40,15 @@ http://localhost:8080 on the Quest.
 Screen preview: WASD, Space, drag to look, M menu, R respawn. It is for looking
 around and using the menus; it does not simulate hand movement.
 
+## Camera and recording
+Open the menu and choose **Camera**.
+- **B** takes a photo (right stick click if B opens your menu). **Left stick click** starts and stops recording.
+- Views: first person, third person, spectate other players, free camera (single-player and private rooms).
+- The gallery plays, renames, deletes and saves items to your device's Downloads folder.
+- Recordings are stored in the headset's browser, not on the server. Clearing browser data erases them.
+- Microphone is off until you turn it on, and the browser asks for permission first.
+- One clip is limited to 5 minutes. Video is MP4 where the browser supports it, otherwise WebM.
+
 ## Mod rules
 - Single-player and private rooms: mods allowed. In private rooms only the host,
   unless the host turns on "Guests can use mods".

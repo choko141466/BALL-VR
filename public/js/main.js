@@ -6,12 +6,17 @@ import { Sound } from './audio.js';
 import { Panel, W, H } from './ui.js';
 import { buildTabs } from './menu.js';
 import * as M from './math.js';
+import { Gallery, Capture, fmtTime } from './media.js';
+import { CameraRig, clearPath } from './camera.js';
+import { GalleryView } from './cameraui.js';
 
 const DEFAULTS = {
   name: 'Ball' + Math.floor(100 + Math.random()*900), headColor: '#8a5cf0', leftColor: '#3d8bff', rightColor: '#3d8bff',
   rainbow: false, headSize: 1, handSize: 1, invisible: false, quality: 'medium', volume: 0.7, reach: 1.35, push: 1,
   haptics: true, handShadow: true, turn: 'snap', snapAngle: 45, vignette: true, seated: false, notices: true,
   showNames: true, menuButton: 'y', menuDist: 1.1, menuSize: 1, boxSize: 0.6, best: 0,
+  camDist: 2.5, camAngle: 0, camPitch: 15, camSmooth: true, camSteady: true,
+  recRes: '720p', recFps: 30, recQuality: 'medium', recMic: false, recGame: true, recIndicator: true,
 };
 const load = () => { try { return { ...DEFAULTS, ...JSON.parse(localStorage.getItem('ballvr') || '{}') }; } catch { return { ...DEFAULTS }; } };
 
@@ -30,6 +35,27 @@ const app = {
   loco: new Locomotion(), yaw: 0, pitch: 0, headQuat: [0,0,0,1],
   run: { armed: false, active: false, start: 0, cp: 0, modded: false, checkpoint: [...LANDMARKS.Spawn] },
   menuOpen: false, menuAnim: 0, menuPose: null, toasts: [], xr: null, handPos: [[0,0,0],[0,0,0]],
+
+  // ---- camera ----
+  cam: new CameraRig(), gallery: new Gallery(), shotRequest: false, flash: 0, preview: null,
+  screenshot() { this.shotRequest = true; },        // taken on the next frame, from a clean render
+  startRecording() {
+    const s = this.settings;
+    return this.capture.start({ res: s.recRes, fps: s.recFps, quality: s.recQuality, micOn: s.recMic, gameAudio: s.recGame });
+  },
+  toggleRecording() { this.capture.state === 'idle' ? this.startRecording() : this.capture.stop(); },
+  openGallery() {
+    if (!this.menuOpen) this.toggleMenu(true);
+    this.panel.view = this.galleryView; this.galleryView.id = null; this.galleryView.page = 0;
+  },
+  openCamera() {
+    if (!this.menuOpen) this.toggleMenu(true);
+    this.panel.setTab(this.panel.tabs.findIndex(t => t.name === 'Camera'));
+  },
+  onViewChange() {
+    this.loco.touch = [null, null]; this.loco.anchor = [null, null]; this.loco.hands = [null, null]; this.loco.history = [];
+    if (this.xr) { this.xr.anchor = null; this.xr.orbitYaw = null; }
+  },
 
   saveSettings() {
     try { localStorage.setItem('ballvr', JSON.stringify(this.settings)); } catch { /* private browsing */ }
@@ -177,6 +203,7 @@ const app = {
   // ---- menu ----
   toggleMenu(force) {
     this.menuOpen = force ?? !this.menuOpen;
+    if (!this.menuOpen) this.galleryView?.media?.pause?.();
     if (this.menuOpen) { this.menuPose = null; this.panel.keyboard = null; this.panel.draw(true); sound.play('click'); }
   },
 };
@@ -190,6 +217,8 @@ app.panel = new Panel(buildTabs(app), {
   onClick: () => sound.play('click'),
 });
 sound.volume = app.settings.volume;
+app.capture = new Capture(canvas, sound, app.gallery, text => app.toast(text));
+app.galleryView = new GalleryView(app);
 app.goOffline();
 app.applyQuality();
 
@@ -242,7 +271,7 @@ function simulate(dt, input, flyDir) {
   }
 
   // Infection tagging: my hand touches someone's head/body.
-  if (app.room.infected && app.room.round.phase === 'active' && now > tagCooldown) {
+  if (app.cam.mode !== 'spectate' && app.cam.mode !== 'free' && app.room.infected && app.room.round.phase === 'active' && now > tagCooldown) {
     for (const [id, p] of app.remotes) {
       if (p.infected || !p.shown) continue;
       const body = [p.shown.h[0], p.shown.h[1] - 0.2, p.shown.h[2]];
@@ -302,7 +331,7 @@ function remoteState(p, now) {
   return { ...c.s, h: lerp(a.s.h, c.s.h), l: lerp(a.s.l, c.s.l), r: lerp(a.s.r, c.s.r), q: q.map(v => v/l) };
 }
 
-function buildScene() {
+function buildScene(showHead = app.cam.mode !== 'first') {
   const now = performance.now(), w = app.world(), s = app.settings;
   renderer.begin();
   const boxes = app.boxes();
@@ -317,7 +346,7 @@ function buildScene() {
   }
   const own = { h: app.loco.head, q: app.headQuat, l: app.handPos[0], r: app.handPos[1], hc: s.headColor, lc: s.leftColor, rc: s.rightColor,
     rb: s.rainbow, hs: 1, ms: app.modsAllowed() ? s.handSize : 1, inv: app.modsAllowed() && s.invisible };
-  drawAvatar(own, app.room.infected, true);
+  drawAvatar(own, app.room.infected, !showHead);
   for (const p of app.remotes.values()) {
     p.shown = remoteState(p, now);
     if (p.shown) drawAvatar(p.shown, p.infected, false);
@@ -352,7 +381,7 @@ function hudLines() {
 }
 
 let uploaded = -1, panelTex = null, hudPos = null;
-function drawOverlays(proj, view, head, headQ) {
+function drawTags(proj, view, head) {
   if (app.settings.showNames) for (const p of app.remotes.values()) {
     if (!p.shown || p.shown.inv) continue;
     const pos = [p.shown.h[0], p.shown.h[1] + 0.2*p.shown.hs + 0.18, p.shown.h[2]];
@@ -360,7 +389,21 @@ function drawOverlays(proj, view, head, headQ) {
     const yaw = Math.atan2(head[0]-pos[0], head[2]-pos[2]);
     renderer.drawQuad(proj, view, M.model(pos, M.qyaw(yaw), [1.1, 1.1*t.ratio, 1]), t.tex);
   }
+}
+
+// Things only you see: HUD, recording light, photo preview, flash and menu.
+function drawOverlays(proj, view, head, headQ) {
+  drawTags(proj, view, head);
+  const at = (x, y, z) => vec.add(head, M.qrot(headQ, [x, y, z]));
   if (app.xr) {
+    const st = app.capture.state;
+    if (app.settings.recIndicator && (st === 'recording' || st === 'paused')) {
+      const text = `${st === 'paused' ? '❚❚' : '●'} ${fmtTime(app.capture.elapsed)}`;
+      const t = textTexture([text], 'rec:' + text, st === 'paused' ? '#ffd23f' : '#ff4455');
+      renderer.drawQuad(proj, view, M.model(at(-0.27, 0.24, -0.8), headQ, [0.34, 0.34*t.ratio, 1]), t.tex, { onTop: true });
+    }
+    if (app.preview && performance.now() < app.preview.until)
+      renderer.drawQuad(proj, view, M.model(at(0.24, -0.16, -0.8), headQ, [0.3, 0.17, 1]), app.preview.tex, { onTop: true });
     const lines = hudLines();
     if (lines.length) {
       const t = textTexture(lines);
@@ -375,6 +418,45 @@ function drawOverlays(proj, view, head, headQ) {
 }
 
 // ---------------------------------------------------------------- WebXR
+// ---------------------------------------------------------------- photo and video
+// Renders one clean mono picture (no menus or HUD) into the canvas for the camera.
+function renderShot(pos, q) {
+  const gl = renderer.gl, sky = PALETTES[app.world().palette].sky;
+  if (app.xr) {                             // the canvas is not on screen in VR, so size it for the camera
+    const { w, h } = app.capture.size(app.capture.state === 'idle' ? app.settings.recRes : app.capture.res);
+    if (canvas.width !== w || canvas.height !== h) { canvas.width = w; canvas.height = h; }
+  }
+  const aspect = canvas.width / canvas.height;
+  // same framing on tall and wide screens: the 16:9 crop always covers about 100 degrees across
+  const tanX = 1.19, fovY = 2 * Math.atan(aspect > 16/9 ? tanX * 9/16 : tanX / aspect);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, canvas.width, canvas.height);
+  gl.clearColor(...sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  const proj = M.perspective(fovY, aspect, 0.05, 200), view = M.viewFrom(pos, q);
+  renderer.drawScene(proj, view, pos, sky);
+  drawTags(proj, view, pos);
+}
+
+function runCamera(dt, pos, q) {
+  const cap = app.capture, record = cap.due(), shot = app.shotRequest;
+  if (app.cam.mode === 'first') ({ pos, q } = app.cam.steady(dt, pos, q, app.settings.camSteady && !shot));
+  if (!record && !shot) return;
+  renderShot(pos, q);
+  if (record) cap.frame();
+  if (shot) {
+    app.shotRequest = false;
+    app.flash = 1; sound.play('shutter');
+    $('flash').classList.remove('on'); void $('flash').offsetWidth; $('flash').classList.add('on');
+    cap.screenshot(app.settings.recRes).then(r => {
+      if (!r) return;
+      if (app.preview) renderer.gl.deleteTexture(app.preview.tex);
+      app.preview = { tex: renderer.texture(r.canvas), until: performance.now() + 3500 };
+      $('preview-img').src = r.item.thumb; $('preview-img').style.display = 'block';
+      clearTimeout(app.previewTimer); app.previewTimer = setTimeout(() => { $('preview-img').style.display = 'none'; }, 3500);
+    }).catch(() => app.toast('Could not save the screenshot'));
+  }
+}
+
 function rayPanel(origin, dir) {
   if (!app.menuOpen || !app.menuPose) return null;
   const { pos, q } = app.menuPose, k = app.settings.menuSize;
@@ -402,7 +484,7 @@ async function enterVR() {
   app.pulse = (i, strength, ms) => {
     if (app.settings.haptics) app.xr?.pads[i]?.hapticActuators?.[0]?.pulse(strength, ms)?.catch?.(() => {});
   };
-  session.addEventListener('end', () => { app.xr = null; app.pulse = null; app.menuOpen = false; app.loco.hands = [null, null]; $('start').style.display = ''; resize(); requestAnimationFrame(flatFrame); });
+  session.addEventListener('end', () => { app.capture.stop(); app.xr = null; app.pulse = null; app.menuOpen = false; app.loco.hands = [null, null]; $('start').style.display = ''; resize(); requestAnimationFrame(flatFrame); });
   session.requestAnimationFrame(xrFrame);
   app.toast(`Push off surfaces with your hands. ${app.settings.menuButton.toUpperCase()} opens the menu.`, 8);
 }
@@ -435,10 +517,15 @@ function xrFrame(t, frame) {
   // menu button (Y / X on the left controller, B on the right)
   const [mi, mb] = { y: [0, 5], x: [0, 4], b: [1, 5] }[s.menuButton];
   if (pressed(mi, mb)) app.toggleMenu();
+  // camera buttons: B takes a photo (right stick click if B opens the menu); left stick click records
+  if (pressed(1, s.menuButton === 'b' ? 3 : 5)) app.screenshot();
+  if (pressed(0, 3)) app.toggleRecording();
   for (const [i, n] of [[0, 4], [1, 4]]) if (!(mi === i && mb === n) && pressed(i, n)) airJump();
 
   // turning
   let turn = 0;
+  app.cam.validate(app);
+  const watching = app.cam.mode === 'spectate' || app.cam.mode === 'free';
   const stick = ctl[1]?.ax || 0, pointing = x.hover;
   if (s.turn === 'snap') {
     if (Math.abs(stick) > 0.7 && !x.snapped && !pointing) { turn = -Math.sign(stick) * s.snapAngle * Math.PI/180; x.snapped = true; }
@@ -463,19 +550,34 @@ function xrFrame(t, frame) {
     const d = M.qrot(M.qmul(yq, vq(ctl[i].ray.transform.orientation)), [0,0,-1]);
     for (let k = 0; k < 3; k++) fly[k] = d[k];
   }
-  simulate(dt, { headDelta, hands }, fly);
+  if (app.cam.mode === 'free') {
+    const dead = v => Math.abs(v) > 0.2 ? v : 0;
+    const move = M.qrot(app.headQuat, [dead(ctl[0]?.ax || 0), 0, dead(ctl[0]?.ay || 0)]);
+    if (!x.hover) move[1] -= dead(ctl[1]?.ay || 0);
+    app.cam.fly(dt, move, app.boxes());
+  }
+  simulate(dt, watching ? { hands, noHands: true } : { headDelta, hands }, watching ? [0,0,0] : fly);
 
-  // world-space camera origin
-  const origin = vec.sub(app.loco.head, M.qrot(yq, local));
+  buildScene();
+  // world-space camera origin. In first person the view sits exactly at your head (full 6DoF).
+  // Other views move the rig; the headset still controls where you look and leaning still works.
+  let eye = app.loco.head, origin = vec.sub(app.loco.head, M.qrot(yq, local)), rig = null;
+  if (app.cam.mode !== 'first') {
+    if (x.orbitYaw == null) { const f = M.qrot(app.headQuat, [0,0,-1]); x.orbitYaw = Math.atan2(-f[0], -f[2]) - app.yaw; }
+    x.anchor ||= local.slice();
+    rig = app.cam.update(dt, app, app.boxes(), app.yaw + x.orbitYaw);
+    eye = clearPath(rig.pos, vec.add(rig.pos, M.qrot(yq, vec.sub(local, x.anchor))), app.boxes());
+    origin = vec.sub(eye, M.qrot(yq, local));
+  }
   const toWorld = p => vec.add(origin, M.qrot(yq, p));
 
   // floating menu: appears in front of you and stays put
-  if (app.menuOpen && (!app.menuPose || vec.len(vec.sub(app.menuPose.pos, app.loco.head)) > s.menuDist + 0.8)) {
+  if (app.menuOpen && (!app.menuPose || vec.len(vec.sub(app.menuPose.pos, eye)) > s.menuDist + 0.8)) {
     const f = M.qrot(app.headQuat, [0,0,-1]), yaw = Math.atan2(-f[0], -f[2]);
     const off = M.qrot(M.qyaw(yaw), [0, -0.12, -s.menuDist]);
-    app.menuPose = { pos: vec.add(app.loco.head, off), q: M.qyaw(yaw), rel: off };
+    app.menuPose = { pos: vec.add(eye, off), q: M.qyaw(yaw), rel: off };
   }
-  if (app.menuOpen) app.menuPose.pos = vec.add(app.loco.head, app.menuPose.rel);
+  if (app.menuOpen) app.menuPose.pos = vec.add(eye, app.menuPose.rel);
   app.menuAnim = app.menuOpen ? Math.min(1, app.menuAnim + dt*6) : 0;
 
   // laser pointer on the right controller
@@ -494,14 +596,15 @@ function xrFrame(t, frame) {
   }
   if (app.menuOpen) app.panel.draw();
 
-  buildScene();
+  // the camera films first, before the laser pointer is added to the scene
+  runCamera(dt, rig ? rig.pos : app.loco.head, rig?.q || app.headQuat);
   if (x.hover) {   // laser beam dots
     const o = toWorld(vp(ctl[1].ray.transform.position)), d = M.qrot(M.qmul(yq, vq(ctl[1].ray.transform.orientation)), [0,0,-1]);
     for (let k = 1; k <= 8; k++) renderer.sphere(vec.add(o, vec.mul(d, x.hover.t * k/8)), k === 8 ? 0.015 : 0.006, '#c4b5fd');
     renderer.upload();
   }
 
-  const want = vec.add(app.loco.head, M.qrot(app.headQuat, [0, -0.22, -1]));
+  const want = vec.add(eye, M.qrot(app.headQuat, [0, -0.22, -1]));
   hudPos = hudPos && vec.len(vec.sub(hudPos, want)) < 1.5 ? vec.add(hudPos, vec.mul(vec.sub(want, hudPos), Math.min(1, dt*8))) : want;
 
   const gl = renderer.gl, layer = x.session.renderState.baseLayer, sky = PALETTES[app.world().palette].sky;
@@ -516,8 +619,10 @@ function xrFrame(t, frame) {
     const eye = toWorld(vp(view.transform.position));
     renderer.drawScene(view.projectionMatrix, vm, eye, sky);
     drawOverlays(view.projectionMatrix, vm, eye, app.headQuat);
-    if (s.vignette && speed > 3) renderer.vignette(Math.min(0.85, (speed-3)/4));
+    if (s.vignette && speed > 3 && app.cam.mode === 'first') renderer.vignette(Math.min(0.85, (speed-3)/4));
+    if (app.flash > 0) renderer.vignette(0, app.flash * 0.8);
   }
+  app.flash = Math.max(0, app.flash - dt*4);
 }
 
 // ---------------------------------------------------------------- flat-screen preview
@@ -537,26 +642,39 @@ function flatFrame(t) {
   app.headQuat = q;
   const fwd = (keys.KeyW ? 1 : 0) - (keys.KeyS ? 1 : 0), side = (keys.KeyD ? 1 : 0) - (keys.KeyA ? 1 : 0);
   const move = M.qrot(M.qyaw(app.yaw), [side, 0, -fwd]), n = Math.hypot(move[0], move[2]) || 1;
+  app.cam.validate(app);
+  const watching = app.cam.mode === 'spectate' || app.cam.mode === 'free';
+  if (app.cam.mode === 'free') {
+    const m3 = M.qrot(q, [side, 0, -fwd]);
+    m3[1] += (keys.Space ? 1 : 0) - (keys.ShiftLeft ? 1 : 0);
+    app.cam.fly(dt, m3, app.boxes());
+  }
   const mods = effectiveMods();
   const fly = vec.add(M.qrot(q, [0,0,-fwd]), M.qrot(q, [side,0,0]));
-  if (!mods.fly && !mods.freeze && (fwd || side)) { app.loco.vel[0] = move[0]/n * 3.2 * mods.speed; app.loco.vel[2] = move[2]/n * 3.2 * mods.speed; }
+  if (!watching && !mods.fly && !mods.freeze && (fwd || side)) { app.loco.vel[0] = move[0]/n * 3.2 * mods.speed; app.loco.vel[2] = move[2]/n * 3.2 * mods.speed; }
   const hands = [-1, 1].map(k => ({ offset: M.qrot(q, [k*0.28, -0.2, -0.5]), grip: false }));
   app.loco.hands = [null, null];
-  simulate(dt, { hands, noHands: true }, fly);
+  simulate(dt, { hands, noHands: true }, watching ? [0,0,0] : fly);
   if (app.menuOpen) app.panel.draw();
   app.panel.canvas.style.display = app.menuOpen ? 'block' : 'none';
 
   buildScene();
+  const rig = app.cam.update(dt, app, app.boxes(), app.yaw, app.cam.mode === 'first' ? 0 : app.pitch);
+  const eye = rig.pos, eyeQ = app.cam.mode === 'spectate' || app.cam.mode === 'third' ? rig.q || q : q;
+  runCamera(dt, eye, eyeQ);
   const gl = renderer.gl, sky = PALETTES[app.world().palette].sky;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null);
   gl.viewport(0, 0, canvas.width, canvas.height);
   gl.clearColor(...sky, 1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
   const proj = M.perspective(1.25, canvas.width / canvas.height, 0.05, 200);
-  const view = M.viewFrom(app.loco.head, q);
-  renderer.drawScene(proj, view, app.loco.head, sky);
-  drawOverlays(proj, view, app.loco.head, q);
+  const view = M.viewFrom(eye, eyeQ);
+  renderer.drawScene(proj, view, eye, sky);
+  drawOverlays(proj, view, eye, eyeQ);
   const extra = hudLines().filter(l => !app.toasts.some(x => x.text === l));
   $('hud').textContent = extra.join('  ·  ');
+  const st = app.capture.state, rec = $('rec');
+  rec.style.display = app.settings.recIndicator && (st === 'recording' || st === 'paused') ? 'block' : 'none';
+  rec.textContent = `${st === 'paused' ? '❚❚' : '●'} ${fmtTime(app.capture.elapsed)}`;
 }
 
 // ---- DOM events ----
@@ -564,7 +682,8 @@ addEventListener('resize', resize);
 addEventListener('keydown', e => {
   keys[e.code] = true;
   if ((e.code === 'KeyM' || e.code === 'Tab') && !app.xr) { e.preventDefault(); $('start').style.display = 'none'; app.toggleMenu(); }
-  if (e.code === 'Space') { e.preventDefault(); if (app.loco.grounded && !app.mods.freeze) { app.loco.vel[1] = 4.2 * effectiveMods().jump; sound.play('jump'); } else airJump(); }
+  if (!app.xr && !app.panel.keyboard && !e.repeat) { if (e.code === 'KeyP') app.screenshot(); if (e.code === 'KeyV') app.toggleRecording(); }
+  if (e.code === 'Space') { e.preventDefault(); if (app.cam.mode === 'free') return; if (app.loco.grounded && !app.mods.freeze) { app.loco.vel[1] = 4.2 * effectiveMods().jump; sound.play('jump'); } else airJump(); }
   if (e.code === 'KeyR') app.respawn();
 });
 addEventListener('keyup', e => { keys[e.code] = false; });
@@ -585,6 +704,7 @@ app.panel.canvas.addEventListener('pointermove', e => app.panel.pointer(...panel
 app.panel.canvas.addEventListener('pointerdown', e => { sound.unlock(); app.panel.click(...panelXY(e)); });
 app.panel.canvas.addEventListener('wheel', e => { e.preventDefault(); app.panel.scrollBy(e.deltaY); }, { passive: false });
 $('preview').onclick = () => { sound.unlock(); $('start').style.display = 'none'; };
+$('camBtn').onclick = () => { sound.unlock(); $('start').style.display = 'none'; app.openCamera(); };
 $('menuBtn').onclick = () => { sound.unlock(); $('start').style.display = 'none'; app.toggleMenu(); };
 
 const vrButton = $('vr');

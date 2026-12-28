@@ -5,6 +5,8 @@ export class Sound {
     try {
       if (!this.ctx) {
         this.ctx = new AudioContext();
+        this.master = this.ctx.createGain();           // recordings tap the game audio here
+        this.master.connect(this.ctx.destination);
         const n = this.ctx.sampleRate * 0.3;
         this.noiseBuf = this.ctx.createBuffer(1, n, this.ctx.sampleRate);
         const d = this.noiseBuf.getChannelData(0);
@@ -17,7 +19,7 @@ export class Sound {
     const g = this.ctx.createGain(), t = this.ctx.currentTime + delay;
     g.gain.setValueAtTime(Math.max(0.0001, gain * this.volume), t);
     g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-    g.connect(this.ctx.destination);
+    g.connect(this.master);
     return [g, t];
   }
   tone(f0, f1, dur, gain, type = 'sine', delay = 0) {
@@ -39,6 +41,7 @@ export class Sound {
       case 'jump': this.tone(220, 520, 0.18, 0.22*v); this.noise(2500, 0.12, 0.12*v); break;
       case 'land': this.tone(120, 45, 0.18, 0.55*v); this.noise(400, 0.14, 0.45*v); break;
       case 'bounce': this.tone(180, 720, 0.3, 0.35*v, 'square'); break;
+      case 'shutter': this.noise(6000, 0.04, 0.5); this.tone(1800, 900, 0.09, 0.2, 'square'); break;
       case 'click': this.tone(900, 620, 0.06, 0.2, 'square'); break;
       case 'join': this.tone(520, 520, 0.12, 0.2); this.tone(780, 780, 0.18, 0.2, 'sine', 0.1); break;
       case 'leave': this.tone(620, 620, 0.12, 0.2); this.tone(410, 410, 0.18, 0.2, 'sine', 0.1); break;

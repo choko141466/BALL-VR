@@ -10,10 +10,10 @@ export class Panel {
     this.g = this.canvas.getContext('2d');
     Object.assign(this, { tabs, title, status, onClick });
     this.tab = 0; this.scroll = 0; this.hover = null; this.hits = []; this.keyboard = null;
-    this.anim = new Map(); this.tabY = HEAD; this.maxScroll = 0; this.version = 0; this.last = 0;
+    this.view = null; this.anim = new Map(); this.tabY = HEAD; this.maxScroll = 0; this.version = 0; this.last = 0;
   }
 
-  setTab(i) { this.tab = i; this.scroll = 0; }
+  setTab(i) { this.tab = i; this.scroll = 0; this.view = null; }
   scrollBy(dy) { this.scroll = Math.max(0, Math.min(this.maxScroll, this.scroll + dy)); }
   openKeyboard(title, value, max, done) { this.keyboard = { title, value, max, done }; }
 
@@ -54,7 +54,7 @@ export class Panel {
     this.hits = [];
     g.clearRect(0, 0, W, H);
     this.rect(0, 0, W, H, C.bg, 30);
-    if (this.keyboard) this.drawKeyboard(); else this.drawMenu();
+    if (this.keyboard) this.drawKeyboard(); else if (this.view) this.view.draw(this); else this.drawMenu();
     this.version++;
     return true;
   }
@@ -83,7 +83,7 @@ export class Panel {
     const x = TAB_W + 18, w = W - TAB_W - 48, clipTop = HEAD;
     for (const r of rows) {
       if (r.header) { this.label(r.header, x+4, y+28, { size: 20, color: C.purple, weight: 800 }); y += 46; continue; }
-      if (r.text) { this.label(r.text, x+4, y+18, { size: 20, color: C.dim, max: w }); y += 38; continue; }
+      if (r.text) { this.label(r.text, x+4, y+18, { size: 20, color: r.color || C.dim, max: w }); y += 38; continue; }
       const id = r.id || r.label;
       this.rect(x, y, w, ROW-8, C.row);
       this.label(r.locked ? '🔒 ' + r.label : r.label, x+20, y+32, { color: r.locked ? C.dim : C.text, max: w*0.5 });

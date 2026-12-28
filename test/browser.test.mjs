@@ -9,7 +9,7 @@ const { chromium } = require('playwright');
 const { server } = createServer();
 await new Promise(r => server.listen(0, r));
 const url = `http://localhost:${server.address().port}`;
-const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] });
+const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome', args: ['--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--autoplay-policy=no-user-gesture-required'] });
 const errors = [];
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let failed = 0;
@@ -165,6 +165,106 @@ await check('leave notice and public room', async () => {
 });
 await ev(b, () => window.ballvr.toggleMenu(false));
 
+// ---- camera, recording and gallery ----
+const c = await open();
+await c.click('#preview'); await sleep(400);
+const cap = () => ev(c, () => window.ballvr.capture.state);
+const items = () => ev(c, () => window.ballvr.gallery.items.map(i => ({ type: i.type, name: i.name, size: i.size, w: i.w, duration: i.duration, unsaved: !!i.unsaved })));
+// share of pixels in an image/video element that differ from its first pixel
+const detail = `(el) => { const k = document.createElement('canvas'); k.width = 160; k.height = 90; const g = k.getContext('2d'); g.drawImage(el, 0, 0, 160, 90);
+  const d = g.getImageData(0, 0, 160, 90).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (Math.abs(d[i]-d[0]) + Math.abs(d[i+1]-d[1]) + Math.abs(d[i+2]-d[2]) > 30) n++; return n / (d.length/4); }`;
+
+await check('camera: screenshot button saves a real picture with preview', async () => {
+  await c.click('#camBtn'); await press(c, 'Camera', 'Capture:📷 Screenshot');
+  await c.waitForFunction(() => window.ballvr.gallery.items.length === 1);
+  assert.equal((await items())[0].w, 1280);
+  assert.ok(await ev(c, async f => { const i = new Image(); i.src = URL.createObjectURL(window.ballvr.gallery.items[0].blob); await i.decode(); return eval(f)(i); }, detail) > 0.1, 'blank picture');
+  assert.equal(await ev(c, () => getComputedStyle(document.getElementById('preview-img')).display), 'block');
+});
+await check('camera: every recording setting', async () => {
+  const s = () => ev(c, () => window.ballvr.settings);
+  for (const [id, key, val] of [['Resolution:1080p','recRes','1080p'],['Resolution:360p','recRes','360p'],['Frame rate:60 FPS','recFps',60],['Frame rate:30 FPS','recFps',30],['Quality:High','recQuality','high'],['Quality:Low','recQuality','low'],['Quality:Medium','recQuality','medium']]) {
+    await press(c, 'Camera', id); assert.equal((await s())[key], val, id);
+  }
+  for (const [id, key] of [['Game audio','recGame'],['Show recording indicator','recIndicator'],['Smooth follow camera','camSmooth'],['Steady first-person video','camSteady']]) {
+    await press(c, 'Camera', id); assert.equal((await s())[key], false, id); await press(c, 'Camera', id);
+  }
+  for (const [id, key] of [['Camera distance:+','camDist'],['Camera angle:+','camAngle'],['Camera height:+','camPitch']]) {
+    const before = (await s())[key]; await press(c, 'Camera', id); assert.notEqual((await s())[key], before, id);
+  }
+  await press(c, 'Camera', 'Microphone'); await c.waitForFunction(() => window.ballvr.settings.recMic);
+});
+await check('recording: record, pause, resume, stop, with mic and game audio', async () => {
+  await press(c, 'Camera', 'Resolution:720p');
+  await press(c, 'Camera', 'Capture:⏺ Record'); await c.waitForFunction(() => window.ballvr.capture.state === 'recording');
+  assert.equal(await ev(c, () => window.ballvr.capture.recorder.stream.getAudioTracks().length), 1);
+  assert.ok(await ev(c, () => !!window.ballvr.capture.mix.mic && !!window.ballvr.capture.mix.game), 'audio sources');
+  await ev(c, () => window.ballvr.toggleMenu(false));
+  await c.keyboard.down('KeyW'); await sleep(2000); await c.keyboard.up('KeyW');
+  assert.equal(await ev(c, () => getComputedStyle(document.getElementById('rec')).display), 'block');
+  await press(c, 'Camera', 'Recording:❚❚ Pause'); assert.equal(await cap(), 'paused');
+  const t = await ev(c, () => window.ballvr.capture.elapsed); await sleep(800);
+  assert.equal(await ev(c, () => window.ballvr.capture.elapsed), t, 'timer ran while paused');
+  await press(c, 'Camera', 'Recording:▶ Resume'); await sleep(800);
+  await press(c, 'Camera', 'Recording:■ Stop');
+  await c.waitForFunction(() => window.ballvr.gallery.items.some(i => i.type === 'video') && window.ballvr.capture.state === 'idle');
+  const v = (await items())[0]; assert.ok(v.size > 20000 && v.duration > 1.5, JSON.stringify(v));
+  assert.equal(await ev(c, () => window.ballvr.capture.mic), null, 'mic left open');
+});
+await check('gallery: watch, browse, rename, save to device, delete', async () => {
+  await press(c, 'Camera', 'Capture:Gallery');
+  await press(c, null, 'gal:item:0'); await c.waitForFunction(() => window.ballvr.galleryView.media.readyState >= 2);
+  await press(c, null, 'gal:play'); await c.waitForFunction(() => window.ballvr.galleryView.media.currentTime > 0.5, null, { timeout: 10000 });
+  assert.ok(await ev(c, f => eval(f)(window.ballvr.galleryView.media), detail) > 0.1, 'blank video');
+  await ev(c, () => window.ballvr.panel.draw(true)); await c.screenshot({ path: '/tmp/gallery.png' });
+  await press(c, null, 'gal:play'); assert.ok(await ev(c, () => window.ballvr.galleryView.media.paused));
+  await press(c, null, 'gal:rename'); for (let i = 0; i < 24; i++) await press(c, null, 'key:back');
+  for (const k of ['J','U','M','P']) await press(c, null, 'key:' + k); await press(c, null, 'key:ok');
+  await c.waitForFunction(() => window.ballvr.gallery.items.some(i => i.name === 'JUMP'));
+  const dl = c.waitForEvent('download'); await press(c, null, 'gal:save'); assert.match((await dl).suggestedFilename(), /^JUMP\.(mp4|webm)$/);
+  await press(c, null, 'gal:next'); assert.ok(await ev(c, () => window.ballvr.galleryView.item().type === 'photo'));
+  await press(c, null, 'gal:prev'); await press(c, null, 'gal:grid');
+  await c.reload(); await c.waitForFunction(() => window.ballvr?.gallery.items.length === 2);
+  await c.click('#preview'); await ev(c, () => window.ballvr.openGallery());
+  await press(c, null, 'gal:item:0'); await press(c, null, 'gal:delete'); assert.equal((await items()).length, 2, 'deleted without confirm');
+  await press(c, null, 'gal:delete'); await c.waitForFunction(() => window.ballvr.gallery.items.length === 1);
+  await press(c, null, 'gal:grid'); await press(c, null, 'gal:close'); assert.equal(await ev(c, () => window.ballvr.panel.view), null);
+});
+await check('low storage and refused microphone are handled', async () => {
+  await ev(c, () => { window.realEstimate = navigator.storage.estimate.bind(navigator.storage); navigator.storage.estimate = async () => ({ quota: 1e6, usage: 9e5 }); });
+  await ev(c, () => window.ballvr.startRecording()); assert.equal(await cap(), 'idle');
+  assert.ok(await ev(c, () => window.ballvr.toasts.some(t => /storage/i.test(t.text))));
+  await ev(c, () => { navigator.storage.estimate = window.realEstimate; window.ballvr.gallery.db.close(); });   // writes now fail
+  await ev(c, () => window.ballvr.screenshot()); await c.waitForFunction(() => window.ballvr.gallery.items.some(i => i.unsaved));
+  await ev(c, () => { navigator.mediaDevices.getUserMedia = async () => { throw new DOMException('no', 'NotAllowedError'); }; window.ballvr.settings.recMic = false; });
+  await press(c, 'Camera', 'Microphone'); await sleep(200); assert.equal(await ev(c, () => window.ballvr.settings.recMic), false);
+});
+await check('third person stays out of boxes; free camera flies', async () => {
+  await ev(c, () => { const a = window.ballvr; a.settings.camDist = 6; a.settings.camAngle = 0; a.loco.reset([0, 0.1, 0]); a.yaw = 0; });
+  await press(c, 'Camera', 'view:Third'); await ev(c, () => window.ballvr.toggleMenu(false)); await sleep(1500);
+  assert.ok(await ev(c, () => { const a = window.ballvr, p = a.cam.pos; return Math.hypot(p[0]-a.loco.head[0], p[2]-a.loco.head[2]) > 3; }), 'not behind player');
+  await c.screenshot({ path: '/tmp/third.png' });
+  await ev(c, () => window.ballvr.loco.reset([-3.5, 0.1, -4.4])); await sleep(1200);     // back to a stacked box
+  assert.ok(await ev(c, () => { const a = window.ballvr, p = a.cam.pos; return a.boxes().every(b => Math.abs(p[0]-b.x) >= b.w/2+0.19 || Math.abs(p[1]-b.y) >= b.h/2+0.19 || Math.abs(p[2]-b.z) >= b.d/2+0.19); }), 'camera inside a box');
+  await press(c, 'Camera', 'view:Free'); await ev(c, () => window.ballvr.toggleMenu(false));
+  const before = await ev(c, () => window.ballvr.cam.free.slice());
+  await c.keyboard.down('Space'); await sleep(800); await c.keyboard.up('Space');
+  assert.ok(await ev(c, y => window.ballvr.cam.free[1] > y + 1, before[1]), 'did not fly');
+  await press(c, 'Camera', 'view:First'); assert.equal(await ev(c, () => window.ballvr.cam.mode), 'first');
+});
+await check('spectate: follow and switch players; no free camera in public rooms', async () => {
+  const d = await open(), e = await open();
+  for (const p of [c, d, e]) { await ev(p, () => window.ballvr.join({ kind: 'public', mode: 'sandbox' })); await p.waitForFunction(() => !window.ballvr.room.offline); }
+  await c.waitForFunction(() => window.ballvr.remotes.size === 2); await sleep(500);
+  await press(c, 'Camera', 'view:Free'); assert.equal(await ev(c, () => window.ballvr.cam.mode), 'first');
+  await press(c, 'Camera', 'view:Spectate'); const one = await ev(c, () => window.ballvr.cam.target);
+  await press(c, 'Camera', 'switch:Next ›'); const two = await ev(c, () => window.ballvr.cam.target); assert.notEqual(one, two);
+  await press(c, 'Camera', 'switch:‹ Prev'); assert.equal(await ev(c, () => window.ballvr.cam.target), one);
+  await press(c, 'Camera', `watch:${two}:Follow`); assert.equal(await ev(c, () => window.ballvr.cam.target), two);
+  await ev(d, () => window.ballvr.send({ t: 'x' })); await d.context().close(); await e.context().close();
+  await c.waitForFunction(() => window.ballvr.cam.mode === 'first' && window.ballvr.remotes.size === 0);
+});
+
 // ---- fake WebXR headset, to exercise the real VR code path ----
 const fakeXR = () => {
   const fake = window.fake = { head: [0, 1.6, 0], hands: [[-0.25, 1.0, -0.3], [0.25, 1.0, -0.3]], btn: [[],[]], ax: [[0,0,0,0],[0,0,0,0]], q: [0,0,0,1], frames: 0 };
@@ -224,6 +324,18 @@ await check('VR: air jump, fly, snap turn', async () => {
   await v.waitForFunction(() => window.ballvr.loco.head[1] > 6, null, { timeout: 8000 });
   await ev(v, () => { fake.btn[1][0] = 0; window.ballvr.resetMods(); fake.ax[1] = [0,0,1,0]; });
   await sleep(150); assert.ok(await ev(v, () => Math.abs(window.ballvr.yaw + Math.PI/4) < 0.01), 'no snap turn');
+});
+await check('VR: camera buttons take a photo and record while in the headset', async () => {
+  await ev(v, () => { const a = window.ballvr; a.resetMods(); a.loco.reset([0, 0.1, 0]); a.settings.recRes = '360p'; });
+  const n = await ev(v, () => window.ballvr.gallery.items.length);
+  await tap(1, 5); await v.waitForFunction(n => window.ballvr.gallery.items.length === n + 1, n);
+  await tap(0, 3); await v.waitForFunction(() => window.ballvr.capture.state === 'recording');
+  await sleep(2500); await tap(0, 3);
+  await v.waitForFunction(() => window.ballvr.capture.state === 'idle' && window.ballvr.gallery.items[0].type === 'video');
+  const r = await ev(v, async () => { const el = document.createElement('video'); el.src = URL.createObjectURL(window.ballvr.gallery.items[0].blob); el.muted = true; await el.play(); await new Promise(r => setTimeout(r, 600)); return [el.videoWidth, el.videoHeight]; });
+  assert.deepEqual(r, [640, 360]);
+  await ev(v, () => window.ballvr.cam.set('third', window.ballvr)); await sleep(800);
+  await v.screenshot({ path: '/tmp/vrthird.png' }); await ev(v, () => window.ballvr.cam.set('first', window.ballvr));
 });
 await check('installed-app launch: manifest is served and VR starts by itself', async () => {
   const res = await fetch(url + '/manifest.webmanifest');
